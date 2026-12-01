@@ -2923,7 +2923,7 @@ const COMPANY = {
   email: "vanniekerkheino52@gmail.com  |  jaco.brits@hotmail.com",
   website: "",
   vat: "",
-  bank: "Capitec Bank · Account: 1053733674",
+  bank: "Capitec Bank · Account: 2106778860 · Account Name: J Brits",
   paymentTerms: "Payment is due within 7 days of invoice date. Please use the invoice number as your payment reference. EFT payments only — no cash accepted on site.",
   quoteTerms: "This quotation is valid until {VALID_DATE} ({VALID_DAYS} days from date of issue). Company is not VAT registered — no VAT applicable. Final pricing subject to site inspection and confirmation of scope. Work commences upon written acceptance and deposit payment.",
 };
