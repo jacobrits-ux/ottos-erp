@@ -227,7 +227,7 @@ function revCardHtml(s, ctx) {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">${btns} <button class="action-btn danger" onclick="revDelete(${id})">Delete</button></div></div>`;
 }
 function revDecidedHtml(s) {
-  const label = { approved: 'Approved', adjusted: 'Adjusted', declined: 'Declined' }[s.reviewStatus];
+  const label = { approved: 'Approved', adjusted: 'Adjusted', declined: 'Declined' }[s.reviewStatus] + (s.reviewedByName ? ' by ' + wkEsc(s.reviewedByName) : '');
   const undo = s.settled === true && s.reviewStatus !== 'declined' ? '' : (s.closedBy === 'owner' ? '' : `<button class="action-btn" onclick="revUndo(${rlJs(s.id)})">Undo</button>`);
   return `<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px">
     <div><div><strong>${wkEsc(s.workerName)}</strong> · ${wkEsc(s.jobTask)}</div><div style="color:var(--text3);margin-top:2px">${wkEsc(revTimeRange(s))}${s.reviewNote ? ` · “${wkEsc(s.reviewNote)}”` : ''}</div></div>
@@ -249,7 +249,7 @@ function renderActions() {
       <a href="#" onclick="revSettingsAsk();return false" style="color:var(--accent)">Change limits</a></div>
     <div style="font-family:var(--fm);font-size:10px;letter-spacing:2px;color:var(--text3);text-transform:uppercase;margin-bottom:8px">Needs your decision (${need.length})</div>
     ${need.length ? need.map(s => revCardHtml(s, ctx)).join('') : '<div style="font-size:13px;color:var(--text3);padding:6px 0 14px">Nothing needs your attention.</div>'}
-    <div style="font-size:12px;color:var(--text2);margin:14px 0">${waitingPay.length} session${waitingPay.length === 1 ? '' : 's'} (${wkEsc(clkFmtDuration(payMin * 60000))}) counted and waiting for the next payroll run.</div>
+    <div style="font-size:12px;color:var(--text2);margin:14px 0">${waitingPay.length} session${waitingPay.length === 1 ? '' : 's'} (${wkEsc(clkFmtDuration(payMin * 60000))}) counted and waiting for the next payroll run${waitingPay.some(s => s.reviewedByName) ? `, ${waitingPay.filter(s => s.reviewedByName).length} of them decided by a supervisor (see Recently decided; you can undo until payroll is finalised)` : ''}.</div>
     ${decided.length ? `<div style="font-family:var(--fm);font-size:10px;letter-spacing:2px;color:var(--text3);text-transform:uppercase;margin:18px 0 6px">Recently decided</div>${decided.map(revDecidedHtml).join('')}` : ''}
   </div>`;
 }
@@ -339,7 +339,7 @@ async function revUndo(id) {
   if (!confirm('Take this decision back? The session will need a decision again.')) return;
   const del = firebase.firestore.FieldValue.delete();
   try {
-    await db.collection(CLK_COLL).doc(id).update({ reviewStatus: del, reviewedBy: del, reviewedAt: del, reviewNote: del, adjInAt: del, adjOutAt: del, settled: false });
+    await db.collection(CLK_COLL).doc(id).update({ reviewStatus: del, reviewedBy: del, reviewedByName: del, reviewedAt: del, reviewNote: del, adjInAt: del, adjOutAt: del, settled: false });
     toast('Decision taken back');
   } catch (err) { alert(revWriteError(err)); }
 }

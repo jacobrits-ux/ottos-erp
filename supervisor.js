@@ -1,7 +1,10 @@
-// supervisor.js — the Supervisor role, round 2 (Nov 2026): a named supervisor on a job, and accepting for a worker.
+// supervisor.js — the Supervisor role, rounds 2 and 3 (Nov 2026): a named supervisor on a job, accepting for a
+// worker, and deciding their crew's hours.
 //
-// WHAT A SUPERVISOR IS: a cell-number login (worker.js) who, on the jobs an owner names them on, can see the crew
-// and record that a worker agreed to the job. Round 3 adds that job's hours review. Never pay, payslips or banking.
+// WHAT A SUPERVISOR IS: a cell-number login (worker.js) who, on the jobs an owner names them on, can see the crew,
+// record that a worker agreed to the job, and approve or adjust that crew's flagged hours (the same questions the
+// owner's Action Items asks, judged by review.js). Never a decline, payroll, pay, payslips or banking: those are
+// the owner's. Every supervisor decision is stamped with their name and an owner can see it and undo it until paid.
 //
 // HOW IT FITS:
 //  - The owner picks a supervisor when sending a job (assignments.js calls svSendFieldHtml / svPicked) and can
@@ -17,6 +20,9 @@ const SV_COLL = 'assignments';
 let svCrew = [];            // supervisor: the assignments on jobs they supervise, live (never their own jobs)
 let svCrewReady = false;    // first snapshot has arrived
 let svCrewError = '';
+let svSessions = [];        // supervisor: the work sessions of the crew on their jobs, live (rules: supervisorUid == me)
+let svSessReady = false;
+let svSessError = '';
 
 function svIsSupervisor() { return !!(currentProfile && currentProfile.role === 'supervisor' && currentProfile.active === true); }
 
@@ -105,6 +111,16 @@ function svStartSync() {
   const uid = typeof asgOwnUid === 'function' ? asgOwnUid() : '';
   if (!uid) return;
   svCrew = []; svCrewReady = false; svCrewError = '';
+  svSessions = []; svSessReady = false; svSessError = '';
+  asgUnsubs.push(db.collection(CLK_COLL).where('supervisorUid', '==', uid).onSnapshot({ includeMetadataChanges: false }, qs => {
+    svSessions = qs.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    svSessReady = true; svSessError = '';
+    if (currentPage === 'myjobs' && typeof renderMyJobs === 'function') renderMyJobs();
+  }, err => {
+    svSessError = (err && err.code) || (err && err.message) || 'unknown error';
+    if (typeof asgDiag === 'function') asgDiag(err);
+    if (currentPage === 'myjobs' && typeof renderMyJobs === 'function') renderMyJobs();
+  }));
   asgUnsubs.push(db.collection(SV_COLL).where('supervisorUid', '==', uid).onSnapshot({ includeMetadataChanges: false }, qs => {
     // Their own jobs (if the owner also named them as the worker) live in the normal list above, not here.
     svCrew = qs.docs.map(d => Object.assign({ id: d.id }, d.data())).filter(a => a.workerUid !== uid);
@@ -116,7 +132,7 @@ function svStartSync() {
     if (currentPage === 'myjobs' && typeof renderMyJobs === 'function') renderMyJobs();
   }));
 }
-function svStopSync() { svCrew = []; svCrewReady = false; svCrewError = ''; }
+function svStopSync() { svCrew = []; svCrewReady = false; svCrewError = ''; svSessions = []; svSessReady = false; svSessError = ''; }
 
 function svCrewCardHtml(a) {
   const id = rlJs(a.id);
@@ -135,7 +151,7 @@ function svCrewCardHtml(a) {
 }
 
 // The "Crew on my jobs" section of My Jobs; '' for everyone except an active supervisor.
-function svCrewHtml() {
+function svCrewListHtml() {
   if (!svIsSupervisor()) return '';
   const head = n => `<div style="font-family:var(--fm);font-size:10px;letter-spacing:2px;color:var(--text3);text-transform:uppercase;margin:22px 0 8px">Crew on my jobs${n == null ? '' : ` (${n})`}</div>`;
   if (svCrewError) return head() + `<div style="font-size:13px;color:var(--red);line-height:1.6">The crew list could not be loaded (${wkEsc(svCrewError)}). Check your connection and reopen the app.</div>`;
@@ -154,4 +170,107 @@ async function svAcceptFor(id) {
   try {
     await db.collection(SV_COLL).doc(id).update({ status: 'accepted', respondedAt: new Date().toISOString(), respondedBy: currentProfile.email, respondedVia: 'supervisor' });
   } catch (err) { alert(asgWriteError(err)); }
+}
+
+// ── Supervisor: deciding the crew's hours (round 3) ─────────────────────────────────────────────
+// The questions are review.js's own (revNeedsReview / revReasons), asked of the sessions this supervisor can see, so a
+// supervisor and an owner always agree on what needs a decision. Overlap checks only see the sessions the supervisor
+// can see. The RULES decide what may be written: approve or adjust a closed, unpaid, undecided session of their own
+// crew, never their own hours, never a decline, never a running clock.
+function svOwnUid() { return typeof asgOwnUid === 'function' ? asgOwnUid() : ''; }
+function svCtx() { return { cfg: clkCfg(), nowMs: Date.now(), all: svSessions }; }
+function svFind(id) { return svSessions.find(s => s.id === id) || null; }
+function svCanDecide(s) {
+  return !!(svIsSupervisor() && s && s.status === 'closed' && s.supervisorUid === svOwnUid() && s.workerUid !== svOwnUid()
+    && !s.reviewStatus && s.settled !== true);
+}
+function svNeedsDecision() {
+  const ctx = svCtx();
+  return svSessions.filter(s => svCanDecide(s) && revNeedsReview(s, ctx)).sort((a, b) => revInterval(a, 0)[0] - revInterval(b, 0)[0]);
+}
+function svDecidedByMe() {
+  const mine = currentProfile && currentProfile.email;
+  return svSessions.filter(s => (s.reviewStatus === 'approved' || s.reviewStatus === 'adjusted') && s.reviewedBy === mine)
+    .sort((a, b) => String(b.reviewedAt || '').localeCompare(String(a.reviewedAt || ''))).slice(0, 10);
+}
+
+function svHoursCardHtml(s, ctx) {
+  const id = rlJs(s.id);
+  const reasons = revReasons(s, ctx).map(r => `<div style="font-size:12px;color:var(--accent);margin-top:4px">⚠ ${wkEsc(r.text)}</div>`).join('');
+  return `<div class="card-item" style="margin-bottom:10px">
+    <div style="display:flex;justify-content:space-between;gap:10px"><strong>${wkEsc(s.workerName)}</strong><span style="font-family:var(--fm);font-size:10px;color:var(--text3)">NEEDS A DECISION</span></div>
+    <div style="font-size:13px;margin-top:2px">${wkEsc(s.jobTask)}${s.projectName ? ` <span style="color:var(--text3)">· ${wkEsc(s.projectName)}</span>` : ''}</div>
+    <div style="font-family:var(--fm);font-size:11px;color:var(--text2);margin-top:4px">${wkEsc(revTimeRange(s))}</div>
+    ${reasons}${revPoints(s)}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="topbar-btn" onclick="svApproveHours(${id})">APPROVE</button> <button class="topbar-btn secondary" onclick="svAdjustAsk(${id})">ADJUST</button></div></div>`;
+}
+function svDecidedHtml(s) {
+  const undo = s.settled === true ? '' : `<button class="action-btn" onclick="svUndoHours(${rlJs(s.id)})">Undo</button>`;
+  return `<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px">
+    <div><div><strong>${wkEsc(s.workerName)}</strong> · ${wkEsc(s.jobTask)}</div><div style="color:var(--text3);margin-top:2px">${wkEsc(revTimeRange(s))}${s.reviewNote ? ` · “${wkEsc(s.reviewNote)}”` : ''}</div></div>
+    <div style="text-align:right;white-space:nowrap"><div style="color:var(--green)">${s.reviewStatus === 'adjusted' ? 'Adjusted' : 'Approved'}</div>${undo}</div></div>`;
+}
+
+// The "Hours to review" sections of My Jobs; '' for everyone except an active supervisor.
+function svHoursHtml() {
+  if (!svIsSupervisor()) return '';
+  const head = t => `<div style="font-family:var(--fm);font-size:10px;letter-spacing:2px;color:var(--text3);text-transform:uppercase;margin:22px 0 8px">${t}</div>`;
+  if (svSessError) return head('Hours to review') + `<div style="font-size:13px;color:var(--red);line-height:1.6">The crew's hours could not be loaded (${wkEsc(svSessError)}). Check your connection and reopen the app.</div>`;
+  if (!svSessReady) return head('Hours to review') + '<div style="font-size:13px;color:var(--text3)">Loading…</div>';
+  const need = svNeedsDecision(), decided = svDecidedByMe(), ctx = svCtx();
+  return head(`Hours to review (${need.length})`)
+    + (need.length ? need.map(s => svHoursCardHtml(s, ctx)).join('') : '<div style="font-size:13px;color:var(--text3);line-height:1.6">No hours on your jobs need a decision.</div>')
+    + '<div style="font-size:11px;color:var(--text3);line-height:1.6;margin-top:10px">You can approve or correct hours. Hours that should not be paid at all, and any clock still running, are an owner’s decision. An owner can see and undo what you decide until payroll is finalised.</div>'
+    + (decided.length ? head('Decided by me') + decided.map(svDecidedHtml).join('') : '');
+}
+// What My Jobs shows: the crew, then their hours.
+function svCrewHtml() { return svCrewListHtml() + svHoursHtml(); }
+
+function svDecision(status, note) {
+  const d = { reviewStatus: status, reviewedBy: currentProfile.email, reviewedByName: String(currentProfile.name || ''), reviewedAt: new Date().toISOString() };
+  if (note) d.reviewNote = String(note).slice(0, 500);
+  return d;
+}
+async function svApproveHours(id) {
+  const s = svFind(id);
+  if (!svCanDecide(s)) return;
+  try { await db.collection(CLK_COLL).doc(id).update(svDecision('approved', '')); toast('Approved ✓'); }
+  catch (err) { alert(revWriteError(err)); }
+}
+function svAdjustAsk(id) {
+  const s = svFind(id);
+  if (!svCanDecide(s)) return;
+  const [a, b] = revInterval(s, 0);
+  openModal('ADJUST THESE HOURS', `<div style="font-size:13px;margin-bottom:10px"><strong>${wkEsc(s.workerName)}</strong> · ${wkEsc(s.jobTask)}<br><span style="color:var(--text3)">${wkEsc(revTimeRange(s))}</span></div>
+    <div class="form-grid">
+      <div class="form-group"><label>Started</label><input type="datetime-local" id="f-sv-in" value="${wkEsc(revLocalInput(a))}"></div>
+      <div class="form-group"><label>Finished</label><input type="datetime-local" id="f-sv-out" value="${wkEsc(revLocalInput(b))}"></div>
+      <div class="form-group full"><label>Why? (required)</label><textarea id="f-sv-note" rows="2" maxlength="500"></textarea></div>
+    </div>
+    <div style="font-size:11px;color:var(--text3);margin-top:6px">The phone's original times stay on record. These corrected times are what is paid, and an owner will see that you changed them.</div>
+    <div class="form-actions"><button class="topbar-btn" onclick="svAdjustSave(${rlJs(id)})">SAVE</button><button class="topbar-btn secondary" onclick="closeModalDirect()">BACK</button></div>`);
+}
+async function svAdjustSave(id) {
+  const s = svFind(id);
+  if (!svCanDecide(s)) return;
+  const v = k => (document.getElementById(k) || {}).value || '';
+  const a = new Date(v('f-sv-in')).getTime(), b = new Date(v('f-sv-out')).getTime(), note = v('f-sv-note').trim();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) { alert('Set both the start and the finish.'); return; }
+  if (b <= a) { alert('The finish must be after the start.'); return; }
+  if (b - a > REV_MAX_SPAN_H * REV_H) { alert(`That is longer than ${REV_MAX_SPAN_H} hours. Ask an owner to split it into separate sessions or decline it.`); return; }
+  if (note.length < 3) { alert('Please give a reason, in a few words.'); return; }
+  const upd = Object.assign(svDecision('adjusted', note), { adjInAt: new Date(a).toISOString(), adjOutAt: new Date(b).toISOString() });
+  try { await db.collection(CLK_COLL).doc(id).update(upd); closeModalDirect(); toast('Saved ✓'); }
+  catch (err) { alert(revWriteError(err)); }
+}
+// Take back one's own decision, until the session is paid.
+async function svUndoHours(id) {
+  const s = svFind(id);
+  if (!svIsSupervisor() || !s || s.settled === true || s.reviewedBy !== currentProfile.email || (s.reviewStatus !== 'approved' && s.reviewStatus !== 'adjusted')) return;
+  if (!confirm('Take this decision back? The hours will need a decision again.')) return;
+  const del = firebase.firestore.FieldValue.delete();
+  try {
+    await db.collection(CLK_COLL).doc(id).update({ reviewStatus: del, reviewedBy: del, reviewedByName: del, reviewedAt: del, reviewNote: del, adjInAt: del, adjOutAt: del });
+    toast('Decision taken back');
+  } catch (err) { alert(revWriteError(err)); }
 }
